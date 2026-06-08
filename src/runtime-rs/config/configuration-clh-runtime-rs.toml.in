@@ -28,7 +28,13 @@ vm_rootfs_driver = "@VMROOTFSDRIVER_CLH@"
 
 # Path to the firmware.
 # If you want Cloud Hypervisor to use a specific firmware, set its path below.
-firmware = "@FIRMWAREPATH@"
+# promptql: hardcoded empty (NOT @FIRMWAREPATH@). The generic FIRMWAREPATH is
+# populated from QEMU's firmware (arm64 = aavmf/AAVMF_CODE.fd) whenever QEMU is
+# also configured in the build, and both templates share @FIRMWAREPATH@ — so CLH
+# would inherit QEMU's firmware path. We boot CLH kernel-direct (kernel set), and
+# CLH rejects kernel + firmware together ("Payload not bootable"), so this must
+# stay empty.
+firmware = ""
 
 # List of valid annotation names for the hypervisor
 # Each member of the list is a regular expression, which is the base name
@@ -312,7 +318,7 @@ dial_timeout_ms = 10
 # You'd better not change the value of dial_timeout_ms, unless you have an
 # idea of what you are doing.
 # (default: 3000)
-reconnect_timeout_ms = 3000
+reconnect_timeout_ms = 30000
 
 # Create Container Request Timeout
 # This timeout value is used to set the maximum duration for the agent to process a CreateContainerRequest.

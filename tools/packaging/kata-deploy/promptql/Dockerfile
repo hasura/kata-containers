@@ -103,6 +103,10 @@ RUN set -eux; \
     grep -q 'agent.hotplug_timeout' /out/configuration-clh-runtime-rs.toml \
       || sed -i 's|^kernel_params = "\(.*\)"|kernel_params = "\1 agent.hotplug_timeout=30"|' \
            /out/configuration-clh-runtime-rs.toml
+    # NOTE: enable_annotations (io.promptql.*) and reconnect_timeout_ms are NOT
+    # patched here — they're set at the source (Makefile DEFENABLEANNOTATIONS and
+    # the .toml.in literal respectively) so the generated config is correct by
+    # construction. See the make invocation above + configuration-clh-runtime-rs.toml.in.
 
 # ===== stage: agent (ARM64 ONLY) =============================================
 # tag is carried by the RUST_IMAGE arg default
@@ -199,6 +203,15 @@ RUN set -eux; \
 
 # ===== final: overlay our deltas onto the upstream package ===================
 FROM base
+# The kata-deploy installer sets runtime_path for every rust shim to
+# runtime-rs/bin/containerd-shim-kata-v2 (utils::get_kata_containers_runtime_path
+# returns the generic name unconditionally). So our patched shim MUST land at
+# that path, or containerd execs the stock upstream shim — which boots a VM fine
+# but has none of the io.promptql.* / node-agent integration, so the rootfs
+# override + runner device never happen. Install to the generic name (what
+# runtime_path points at) AND keep the per-runtime name for PATH resolution.
+COPY --from=shim /out/containerd-shim-kata-clh-runtime-rs-v2 \
+     /opt/kata-artifacts/opt/kata/runtime-rs/bin/containerd-shim-kata-v2
 COPY --from=shim /out/containerd-shim-kata-clh-runtime-rs-v2 \
      /opt/kata-artifacts/opt/kata/runtime-rs/bin/containerd-shim-kata-clh-runtime-rs-v2
 COPY --from=config /out/configuration-clh-runtime-rs.toml \
