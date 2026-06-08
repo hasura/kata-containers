@@ -13,7 +13,8 @@ on:
       - 'tools/packaging/kubectl/Dockerfile'
       - '.github/workflows/build-kubectl-image.yaml'
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-kubectl-image

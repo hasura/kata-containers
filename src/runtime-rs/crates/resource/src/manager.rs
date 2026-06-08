@@ -11,6 +11,7 @@ use agent::{Agent, Storage};
 use anyhow::Result;
 use async_trait::async_trait;
 use hypervisor::device::device_manager::DeviceManager;
+use hypervisor::BlockConfig;
 use hypervisor::Hypervisor;
 use kata_types::config::TomlConfig;
 use kata_types::mount::Mount;
@@ -77,6 +78,17 @@ impl ResourceManager {
     pub async fn prepare_before_start_vm(&self, device_configs: Vec<ResourceConfig>) -> Result<()> {
         let mut inner = self.inner.write().await;
         inner.prepare_before_start_vm(device_configs).await
+    }
+
+    /// promptql V2: cold-plug `BlockConfig` for the build-id rootfs device, or
+    /// `None` for non-promptql sandboxes. See `ResourceConfig::PromptqlRootfs`.
+    pub async fn prepare_promptql_coldplug_rootfs(
+        &self,
+        sid: &str,
+        annotations: &HashMap<String, String>,
+    ) -> Result<Vec<BlockConfig>> {
+        let inner = self.inner.read().await;
+        inner.prepare_promptql_coldplug_rootfs(sid, annotations).await
     }
 
     pub async fn handle_network(&self, network_config: NetworkConfig) -> Result<()> {
@@ -197,6 +209,13 @@ impl ResourceManager {
     ) -> Result<Vec<Arc<dyn Volume>>> {
         let inner = self.inner.read().await;
         inner.handler_volumes(cid, spec).await
+    }
+
+    /// promptql V2: runner block device node-agent staged for `cid`, if any.
+    /// The container manager mounts it read-only at /opt/runner in the guest.
+    pub async fn promptql_runner_device(&self, cid: &str) -> Option<String> {
+        let inner = self.inner.read().await;
+        inner.promptql_runner_device(cid).await
     }
 
     pub async fn handler_devices(&self, cid: &str, linux: &Linux) -> Result<Vec<ContainerDevice>> {

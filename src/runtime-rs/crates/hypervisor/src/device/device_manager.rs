@@ -220,7 +220,20 @@ impl DeviceManager {
 
     async fn get_device_info(&self, device_id: &str) -> Result<DeviceType> {
         if let Some(dev) = self.devices.get(device_id) {
-            return Ok(dev.lock().await.get_device_info().await);
+            let mut info = dev.lock().await.get_device_info().await;
+            // promptql V2: a cold-plugged block device has no pci_path at attach
+            // time (the VM isn't booted yet, so CLH hasn't assigned a bdf).
+            // Resolve it now from the hypervisor's post-boot device tree so the
+            // container's BlockRootfs can address the disk. No-op for hot-plug
+            // devices (pci_path already set) and non-CLH hypervisors (None).
+            if let DeviceType::Block(ref mut blk) = info {
+                if blk.config.is_coldplug && blk.config.pci_path.is_none() {
+                    if let Some(pp) = self.hypervisor.get_coldplug_pci_path(&blk.device_id).await {
+                        blk.config.pci_path = Some(pp);
+                    }
+                }
+            }
+            return Ok(info);
         }
 
         Err(anyhow!(

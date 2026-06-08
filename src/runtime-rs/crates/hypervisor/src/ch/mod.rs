@@ -131,6 +131,14 @@ impl Hypervisor for CloudHypervisor {
         inner.disconnect().await
     }
 
+    async fn get_coldplug_pci_path(
+        &self,
+        device_id: &str,
+    ) -> Option<crate::device::pci_path::PciPath> {
+        let inner = self.inner.read().await;
+        inner.coldplug_pci_paths.get(device_id).cloned()
+    }
+
     async fn hypervisor_config(&self) -> HypervisorConfig {
         let inner = self.inner.write().await;
         inner.hypervisor_config()

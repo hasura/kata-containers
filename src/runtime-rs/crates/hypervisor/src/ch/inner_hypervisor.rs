@@ -204,6 +204,19 @@ impl CloudHypervisorInner {
 
         let kernel_params = self.get_kernel_params().await?;
 
+        // promptql V2: cold-plug block devices stashed before boot (see
+        // CloudHypervisorInner::add_device) into the boot VmConfig.
+        let coldplug_disks = if self.coldplug_disks.is_empty() {
+            None
+        } else {
+            debug!(
+                sl!(),
+                "promptql: adding {} cold-plug disk(s) to boot VmConfig",
+                self.coldplug_disks.len()
+            );
+            Some(self.coldplug_disks.clone())
+        };
+
         let named_cfg = NamedHypervisorConfig {
             kernel_params,
             sandbox_path,
@@ -213,6 +226,7 @@ impl CloudHypervisorInner {
             shared_fs_devices,
             host_devices,
             protection_device,
+            coldplug_disks,
             ..Default::default()
         };
 
@@ -254,6 +268,52 @@ impl CloudHypervisorInner {
 
         if let Some(detail) = response {
             debug!(sl!(), "vm start response: {:?}", detail);
+        }
+
+        // promptql V2: after boot, resolve each cold-plug disk's assigned PCI
+        // bdf from the CLH device tree. CLH keys the node `_virtio-pci-<id>`
+        // (id = the DiskConfig.id we set = the device_manager device id) and
+        // reports `pci_bdf` as e.g. "0000:00:02.0". We convert that to a
+        // PciPath (slot) and stash it so `get_coldplug_pci_path` can hand it to
+        // the container's BlockRootfs (which addresses the disk by pci_path).
+        if !self.coldplug_disks.is_empty() {
+            match cloud_hypervisor_vm_info(&self.api_socket).await {
+                Ok(info) => {
+                    let tree = info.device_tree.unwrap_or_default();
+                    for disk in &self.coldplug_disks {
+                        let Some(id) = disk.id.as_ref() else { continue };
+                        let node_key = format!("_virtio-pci-{}", id);
+                        let bdf = tree
+                            .get(&node_key)
+                            .and_then(|n| n.get("pci_bdf"))
+                            .and_then(|b| b.as_str());
+                        match bdf {
+                            Some(bdf) => match Self::clh_pci_info_to_path(bdf) {
+                                Ok(pp) => {
+                                    debug!(
+                                        sl!(),
+                                        "promptql: cold-plug disk id={} bdf={} resolved to pci_path",
+                                        id,
+                                        bdf
+                                    );
+                                    self.coldplug_pci_paths.insert(id.clone(), pp);
+                                }
+                                Err(e) => warn!(
+                                    sl!(),
+                                    "promptql: bad bdf {} for cold-plug disk {}: {}", bdf, id, e
+                                ),
+                            },
+                            None => warn!(
+                                sl!(),
+                                "promptql: no pci_bdf for cold-plug disk {} (node {})",
+                                id,
+                                node_key
+                            ),
+                        }
+                    }
+                }
+                Err(e) => warn!(sl!(), "promptql: vm.info for device_tree failed: {}", e),
+            }
         }
 
         Ok(())

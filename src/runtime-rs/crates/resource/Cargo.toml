@@ -2,7 +2,9 @@
 name = "resource"
 version = "0.1.0"
 authors = { workspace = true }
-edition = { workspace = true }
+# Pinned to 2021 (workspace is 2018): tonic-generated client code relies on the
+# 2021 prelude (TryInto/TryFrom). 2018→2021 is source-compatible for this crate.
+edition = "2021"
 license = { workspace = true }
 
 [dev-dependencies]
@@ -42,6 +44,12 @@ base64 = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1"] }
 hyperlocal = { workspace = true }
 
+# promptql V2: gRPC client to node-agent (control plane over Unix socket).
+tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
+prost = "0.13"
+tower = { version = "0.5", features = ["util"] }
+hyper-util = "0.1"
+
 ## Dependencies from `rust-netlink`
 ## 0.30+ parses IFLA_INET6_CONF on kernels 6.17+ (240-byte blob; DEVCONF_FORCE_FORWARDING).
 futures-lite = "2"
@@ -58,8 +66,14 @@ logging = { workspace = true }
 persist = { workspace = true }
 tests_utils = { workspace = true }
 
+[build-dependencies]
+# Compile proto/node_agent.proto in-crate; protox = pure-Rust, no system protoc.
+tonic-build = "0.12"
+protox = "0.7"
+
 [features]
 
 
 [package.metadata.cargo-machete]
-ignored = ["slog-scope"]
+# prost is used only by tonic-generated code (build.rs); machete can't see it.
+ignored = ["slog-scope", "prost"]

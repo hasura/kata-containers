@@ -39,7 +39,7 @@ use crate::{
     manager::ManagerArgs,
     network::{self, dan_config_path, Network, NetworkConfig, NetworkWithNetNsConfig},
     resource_persist::ResourceState,
-    rootfs::{RootFsResource, Rootfs},
+    rootfs::{promptql_prepare_sandbox, RootFsResource, Rootfs},
     share_fs::{self, sandbox_bind_mounts::SandboxBindMounts, NydusShareFs, ShareFs},
     volume::{utils::is_block_device_readonly, Volume, VolumeResource},
     ResourceConfig, ResourceUpdateOp,
@@ -218,10 +218,69 @@ impl ResourceManagerInner {
                         .await
                         .context("do handle vfio device failed.")?;
                 }
+                ResourceConfig::PromptqlRootfs(b) => {
+                    // Cold-plug (pre-boot) the build-id rootfs block device. The
+                    // device_manager keys it by path_on_host, so the user
+                    // container's BlockRootfs::new finds and reuses it (no
+                    // hot-plug) when handler_rootfs runs after start_vm.
+                    do_handle_device(&self.device_manager, &DeviceConfig::BlockCfg(b))
+                        .await
+                        .context("do handle promptql rootfs block device failed.")?;
+                }
             };
         }
 
         Ok(())
+    }
+
+    /// promptql V2: build a cold-plug `BlockConfig` for the build-id rootfs
+    /// device, attached before `start_vm` via `ResourceConfig::PromptqlRootfs`
+    /// so the guest enumerates it in the boot PCI scan (aarch64 has no ACPI for
+    /// hot-plug). Returns `None` for non-promptql sandboxes (no build-id).
+    pub(crate) async fn prepare_promptql_coldplug_rootfs(
+        &self,
+        sid: &str,
+        annotations: &HashMap<String, String>,
+    ) -> Result<Vec<BlockConfig>> {
+        if !annotations.contains_key("io.promptql.build-id") {
+            return Ok(vec![]);
+        }
+        let prepared = promptql_prepare_sandbox(sid, annotations)
+            .await
+            .context("node-agent prepare-sandbox (coldplug)")?;
+        let blkdev_info = get_block_device_info(&self.device_manager).await;
+        // (device path, read_only): the build-id rootfs (rw) and, when
+        // node-agent staged it, the runner /opt/runner block device (ro). Both
+        // are otherwise hot-plugged after boot — the container rootfs in
+        // BlockRootfs, the runner in container.rs's block volume — which the
+        // guest can't enumerate on aarch64 (no ACPI). Cold-plug them into the
+        // boot VmConfig instead; the per-container requests dedup onto these by
+        // path_on_host (find_device), so no second attach happens.
+        let mut specs: Vec<(&str, bool)> = vec![(prepared.rootfs_block_device.as_str(), false)];
+        if !prepared.runner_block_device.is_empty() {
+            specs.push((prepared.runner_block_device.as_str(), true));
+        }
+        let mut disks = Vec::with_capacity(specs.len());
+        for (dev_path, read_only) in specs {
+            let st = nix::sys::stat::stat(dev_path)
+                .map_err(|e| anyhow!("stat promptql coldplug device {}: {}", dev_path, e))?;
+            disks.push(BlockConfig {
+                major: nix::sys::stat::major(st.st_rdev) as i64,
+                minor: nix::sys::stat::minor(st.st_rdev) as i64,
+                driver_option: blkdev_info.block_device_driver.clone(),
+                path_on_host: dev_path.to_string(),
+                blkdev_aio: BlockDeviceAio::new(&blkdev_info.block_device_aio),
+                // queue_size >= 2 (CLH requirement); 256 = Kata QEMU default.
+                queue_size: 256,
+                num_queues: 1,
+                // RO for the shared runner image (CLH otherwise write-locks it).
+                is_readonly: read_only,
+                // Add to the boot VmConfig (not ignored / not post-boot hot-plug).
+                is_coldplug: true,
+                ..Default::default()
+            });
+        }
+        Ok(disks)
     }
 
     pub async fn handle_network(&mut self, network_config: NetworkConfig) -> Result<()> {
@@ -496,6 +555,11 @@ impl ResourceManagerInner {
             emptydir_mode: &self.toml_config.runtime.emptydir_mode,
         };
         self.volume_resource.handler_volumes(&ctx, cid, spec).await
+    }
+
+    /// promptql V2: runner block device node-agent staged for `cid`, if any.
+    pub async fn promptql_runner_device(&self, cid: &str) -> Option<String> {
+        self.rootfs_resource.promptql_runner_device(cid).await
     }
 
     pub async fn handler_devices(&self, _cid: &str, linux: &Linux) -> Result<Vec<ContainerDevice>> {

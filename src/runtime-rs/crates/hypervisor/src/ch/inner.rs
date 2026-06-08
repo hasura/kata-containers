@@ -48,6 +48,17 @@ pub struct CloudHypervisorInner {
     /// List of devices that will be added to the VM once it boots
     pub(crate) pending_devices: Vec<DeviceType>,
 
+    /// promptql V2: block devices to COLD-plug into the VM's boot VmConfig
+    /// (i.e. present at boot, enumerated in the guest's boot PCI scan) rather
+    /// than hot-plugged after boot. Required on aarch64, where CLH PCI
+    /// hot-plug needs ACPI we don't provide (kernel-direct boot, firmware="").
+    pub(crate) coldplug_disks: Vec<ch_config::DiskConfig>,
+
+    /// promptql V2: device_id -> resolved PCI path for cold-plug disks, built
+    /// from the CLH device tree after boot. Read by `get_coldplug_pci_path` so
+    /// the container's BlockRootfs can address the disk by pci_path.
+    pub(crate) coldplug_pci_paths: std::collections::HashMap<String, crate::device::pci_path::PciPath>,
+
     pub(crate) _capabilities: Capabilities,
 
     pub(crate) shutdown_tx: Option<Sender<bool>>,
@@ -110,6 +121,8 @@ impl CloudHypervisorInner {
             run_dir: String::default(),
             netns: None,
             pending_devices: vec![],
+            coldplug_disks: vec![],
+            coldplug_pci_paths: std::collections::HashMap::new(),
             device_ids: HashMap::<String, String>::new(),
             _capabilities: capabilities,
             shutdown_tx: Some(tx),
@@ -182,6 +195,8 @@ impl Persist for CloudHypervisorInner {
             guest_protection_to_use: hypervisor_state.guest_protection_to_use.clone(),
 
             pending_devices: vec![],
+            coldplug_disks: vec![],
+            coldplug_pci_paths: std::collections::HashMap::new(),
             device_ids: HashMap::<String, String>::new(),
             tasks: None,
             shutdown_tx: Some(tx),

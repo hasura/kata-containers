@@ -1,0 +1,49 @@
+# Buildkite pipeline for the PromptQL custom kata-deploy image (multi-arch).
+#
+# Builds natively per arch (NO QEMU — our build compiles Rust, which is too slow
+# emulated): a matrix runs build-push.sh on the amd64 queue (m6i.2xlarge) and the
+# arm64 Graviton queue (m6g.4xlarge), each pushing a per-arch tag; then a stitch
+# step combines them into a multi-arch manifest.
+#
+# Mirrors promptql-cloud: plugin order is smooth-secrets -> WIF -> smooth-checkout
+# (WIF before checkout so its teardown runs in the stable dir, not the
+# interpolated checkout dir smooth-checkout deletes). Pushes to the shared AR
+# (us-docker.pkg.dev/hasura-ddn/promptql) via workload identity; no static keys.
+
+agents:
+  queue: "aws-v3-build-node-common"
+
+steps:
+  - label: ":docker: build kata-deploy [{{matrix}}]"
+    key: "build-arch"
+    matrix:
+      - "aws-v3-build-node-common"  # amd64 (m6i.2xlarge)
+      - "aws-v3-build-node-arm64"   # arm64 Graviton (m7g.2xlarge) — dedicated v3-build node
+    agents:
+      queue: "{{matrix}}"
+    plugins: &build_plugins
+      - hasura/smooth-secrets#v1.3.2:
+          secrets:
+            - strategy: aws-secrets-manager
+              key: github-user-keys/hasura-ci
+              type: ssh
+              region: us-east-2
+      - gcp-workload-identity-federation#v1.5.0:
+          audience: "//iam.googleapis.com/projects/1025009031284/locations/global/workloadIdentityPools/hasura-ddn/providers/buildkite"
+          service-account: "hasura-ci-docker-writer@hasura-ddn.iam.gserviceaccount.com"
+          lifetime: 3000
+      - hasura/smooth-checkout#v4.5.0:
+          repos:
+            - config:
+                - url: git@github.com:hasura/kata-containers-internal.git
+          delete_checkout: true
+          interpolate_checkout_path: "$$BUILDKITE_BUILD_CHECKOUT_PATH/$$BUILDKITE_BUILD_ID/$$BUILDKITE_JOB_ID"
+    command: ".buildkite/scripts/build-push.sh"
+
+  - label: ":link: multi-arch manifest"
+    key: "manifest"
+    depends_on: "build-arch"
+    agents:
+      queue: "aws-v3-build-node-common"
+    plugins: *build_plugins
+    command: ".buildkite/scripts/stitch-manifest.sh"

@@ -43,6 +43,13 @@ pub enum ResourceConfig {
     VfioDeviceModern(VfioDeviceBase),
     PortDevice(PortDeviceConfig),
     InitData(BlockConfig),
+    // promptql V2: cold-plug the build-id rootfs block device BEFORE start_vm.
+    // We boot the guest kernel directly (firmware = ""), so on aarch64 there is
+    // no ACPI GED and CLH PCI hot-plug is never surfaced to the guest; attaching
+    // the device pre-boot makes the guest enumerate it in the boot PCI scan. The
+    // user container's BlockRootfs then dedups on path_on_host and references
+    // this same device instead of hot-plugging it.
+    PromptqlRootfs(BlockConfig),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

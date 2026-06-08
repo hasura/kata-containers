@@ -138,6 +138,14 @@ pub struct BlockConfig {
 
     /// Physical sector size in bytes reported to the guest. 0 means use hypervisor default.
     pub physical_sector_size: u32,
+
+    /// promptql V2: when true, this block device is COLD-plugged into the VM's
+    /// boot VmConfig (present at boot, found by the guest boot PCI scan) instead
+    /// of hot-plugged after boot. Set for the build-id container rootfs on
+    /// aarch64, where post-boot PCI hot-plug isn't delivered without ACPI.
+    /// Distinguishes the build-id disk from the VM rootfs image block (which is
+    /// supplied via BootInfo and must keep being ignored by add_device).
+    pub is_coldplug: bool,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -169,6 +169,13 @@ impl TryFrom<NamedHypervisorConfig> for VmConfig {
             disks.push(disk);
         };
 
+        // promptql V2: append cold-plug block devices (e.g. the build-id
+        // container rootfs) after the VM rootfs image disk, so they are present
+        // at boot and enumerated by the guest's boot PCI scan.
+        if let Some(extra) = n.coldplug_disks {
+            disks.extend(extra);
+        }
+
         let disks = if !disks.is_empty() { Some(disks) } else { None };
 
         let serial = get_serial_cfg(debug, guest_protection_to_use.clone());

@@ -74,6 +74,26 @@ impl CloudHypervisorInner {
                 DeviceType::Network(_) => self.pending_devices.insert(0, device.clone()),
                 DeviceType::Vfio(_) => self.pending_devices.insert(0, device.clone()),
                 DeviceType::Protection(_) => self.pending_devices.insert(0, device.clone()),
+                // promptql V2: a block device added before boot must be
+                // COLD-plugged into the boot VmConfig (present at boot, found
+                // by the guest's boot PCI scan) rather than ignored. On aarch64
+                // a post-boot PCI hot-plug is never delivered to the guest
+                // (no ACPI GED with kernel-direct boot), so this is the only
+                // way the container rootfs disk reaches the guest.
+                DeviceType::Block(ref blk) if blk.config.is_coldplug => {
+                    let mut disk = DiskConfig::try_from(blk.config.clone())
+                        .context("convert coldplug block to DiskConfig")?;
+                    // Tag with the device id so we can recover the assigned PCI
+                    // bdf from the CLH device tree after boot.
+                    disk.id = Some(blk.device_id.clone());
+                    debug!(
+                        sl!(),
+                        "promptql: cold-plug block device into boot VmConfig: id={} path={}",
+                        blk.device_id,
+                        blk.config.path_on_host
+                    );
+                    self.coldplug_disks.push(disk);
+                }
                 _ => {
                     debug!(
                         sl!(),
@@ -237,7 +257,7 @@ impl CloudHypervisorInner {
     // Various cloud-hypervisor APIs report a PCI address in "BB:DD.F"
     // form within the PciDeviceInfo struct.
     // eg "0000:00:DD.F"
-    fn clh_pci_info_to_path(bdf: &str) -> Result<PciPath> {
+    pub(super) fn clh_pci_info_to_path(bdf: &str) -> Result<PciPath> {
         let tokens: Vec<&str> = bdf.split(':').collect();
         if tokens.len() != 3 || tokens[0] != "0000" || tokens[1] != "00" {
             return Err(anyhow!(

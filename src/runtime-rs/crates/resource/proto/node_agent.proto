@@ -1,0 +1,149 @@
+syntax = "proto3";
+
+package promptql.nodeagent.v1;
+
+// ============================================================================
+//  node-agent gRPC contract.
+//
+//  Two services, mirroring the two listeners:
+//   - NodeAgentControl  (Unix socket /run/promptql/agent.sock): the patched
+//     kata-containers runtime-rs drives sandbox prepare/teardown here.
+//   - NodeAgentPeer      (TCP :9999): peer node-agents + the broker call here
+//     for snapshot/header/blob/prefetch/upload. GetBlobRange is server-stream.
+// ============================================================================
+
+service NodeAgentControl {
+  rpc PrepareSandbox(PrepareSandboxRequest) returns (PrepareSandboxResponse);
+  rpc TeardownSandbox(TeardownSandboxRequest) returns (TeardownSandboxResponse);
+  rpc AdjustContainer(AdjustContainerRequest) returns (AdjustContainerResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+service NodeAgentPeer {
+  rpc GetHeader(GetHeaderRequest) returns (HeaderMessage);
+  // Server-streaming: blob bytes for [offset, offset+length) arrive as chunks
+  // so consumers unblock on first frame, not at end-of-transfer.
+  rpc GetBlobRange(GetBlobRangeRequest) returns (stream BlobChunk);
+  rpc Snapshot(SnapshotRequest) returns (SnapshotResponse);
+  rpc Prefetch(PrefetchRequest) returns (PrefetchResponse);
+  rpc UploadBlob(UploadBlobRequest) returns (UploadBlobResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+// ---- Control plane ----
+
+message PrepareSandboxRequest {
+  string pod_id = 1;
+  string pod_name = 2;
+  string pod_namespace = 3;
+  map<string, string> annotations = 4;
+  string kata_sandbox_path = 5;
+}
+
+message PrepareSandboxResponse {
+  string mount_dir = 1;
+  string rootfs_block_device = 2;
+  string overlay_block_device = 3;
+  // Optional read-only block device (host loop device backing a tiny ext4)
+  // holding the current runner binary. When set, the runtime mounts it
+  // read-only at /opt/runner in the guest and the container command execs it.
+  string runner_block_device = 4;
+}
+
+message TeardownSandboxRequest { string pod_id = 1; }
+message TeardownSandboxResponse { bool ok = 1; }
+
+message AdjustContainerRequest {
+  string pod_id = 1;
+  string container_name = 2;
+}
+
+message Mount {
+  string destination = 1;
+  string source = 2;
+  string type = 3;
+  repeated string options = 4;
+}
+
+message AdjustContainerResponse {
+  map<string, string> annotations = 1;
+  repeated Mount mounts = 2;
+}
+
+message HealthRequest {}
+message HealthResponse { bool ok = 1; }
+
+// ---- Snapshot / blob plane ----
+
+message BuildMapEntryMessage {
+  uint64 offset = 1;
+  uint64 length = 2;
+  string build_id = 3;
+  uint64 blob_offset = 4;
+}
+
+message HeaderMessage {
+  uint32 schema_version = 1;
+  string build_id = 2;
+  optional string parent_build_id = 3;
+  string source_file = 4;
+  uint64 total_size = 5;
+  uint32 block_size = 6;
+  uint64 blob_size = 7;
+  repeated BuildMapEntryMessage entries = 8;
+  uint32 generation = 9;
+  map<string, string> buckets = 10;
+}
+
+message GetHeaderRequest { string build_id = 1; }
+
+message GetBlobRangeRequest {
+  string build_id = 1;
+  uint64 offset = 2;
+  uint64 length = 3;
+}
+message BlobChunk { bytes data = 1; }
+
+message SnapshotRequest {
+  string pod_id = 1;
+  string build_id = 2;
+  bool quiesce = 3;
+  optional string parent = 4;
+  bool overlay_diff = 5;
+}
+message SnapshotResponse {
+  string build_id = 1;
+  string header_path = 2;
+  string blob_path = 3;
+  uint64 total_size = 4;
+  uint64 blob_size = 5;
+  uint64 entries = 6;
+  uint64 elapsed_ms = 7;
+}
+
+message PrefetchRequest {
+  string build_id = 1;
+  optional string source_endpoint = 2;
+  optional string source_bucket = 3;
+}
+message PrefetchResponse {
+  string build_id = 1;
+  string header_path = 2;
+  uint64 total_size = 3;
+  uint64 blob_size = 4;
+  uint64 entries = 5;
+  uint64 elapsed_ms = 6;
+}
+
+message UploadBlobRequest {
+  string build_id = 1;
+  string bucket = 2;
+}
+message UploadBlobResponse {
+  string build_id = 1;
+  string bucket = 2;
+  string blob_object = 3;
+  string header_object = 4;
+  uint64 blob_size = 5;
+  uint64 elapsed_ms = 6;
+}

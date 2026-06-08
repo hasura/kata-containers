@@ -160,6 +160,26 @@ pub async fn wait_for_uevent(
 }
 
 #[instrument]
+// promptql V2: re-emit "add" uevents for already-present block + PCI devices so
+// a late-binding listener learns about cold-plugged devices. LOAD-BEARING (not
+// just defensive): a cold-plugged block device (the build-id rootfs, present
+// from boot) broadcasts its uevent once, before this listener reliably binds,
+// so it never lands in `uevent_map` and `wait_for_uevent` times out. The
+// re-emit (equivalent to `udevadm trigger --action=add`) puts it in the map.
+fn coldplug_trigger_uevents(logger: &Logger) {
+    let mut count = 0u32;
+    for base in ["/sys/block", "/sys/bus/pci/devices"] {
+        if let Ok(entries) = std::fs::read_dir(base) {
+            for entry in entries.flatten() {
+                if std::fs::write(entry.path().join("uevent"), b"add\n").is_ok() {
+                    count += 1;
+                }
+            }
+        }
+    }
+    info!(logger, "promptql: coldplug re-triggered uevents"; "count" => count);
+}
+
 pub async fn watch_uevents(
     sandbox: Arc<Mutex<Sandbox>>,
     mut shutdown: Receiver<bool>,
@@ -185,6 +205,9 @@ pub async fn watch_uevents(
     }
 
     socket.bind(&SocketAddr::new(0, 1))?;
+
+    // promptql V2: socket is bound, so re-emitted uevents are captured below.
+    coldplug_trigger_uevents(&logger);
 
     loop {
         select! {

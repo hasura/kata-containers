@@ -16,7 +16,8 @@ on:
 # `ci-nightly-riscv.yaml` matrix over `instance`) must not share one group for all
 # parallel reusable runs; job-level concurrency below is sufficient.
 
-permissions: {}
+permissions:
+  contents: read
 
 name: Build checks preview riscv64
 jobs:

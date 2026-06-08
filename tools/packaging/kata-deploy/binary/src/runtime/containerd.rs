@@ -320,7 +320,7 @@ pub async fn configure_containerd_runtime(
         pluginid
     );
 
-    let pod_annotations = "[\"io.katacontainers.*\"]";
+    let pod_annotations = "[\"io.katacontainers.*\", \"io.promptql.*\"]";
     let container_annotations = "[\"io.kubernetes.container.terminationMessage*\"]";
 
     // Determine snapshotter if configured
@@ -400,7 +400,7 @@ pub async fn configure_custom_containerd_runtime(
         pluginid
     );
 
-    let pod_annotations = "[\"io.katacontainers.*\"]";
+    let pod_annotations = "[\"io.katacontainers.*\", \"io.promptql.*\"]";
     let container_annotations = "[\"io.kubernetes.container.terminationMessage*\"]";
 
     // Determine snapshotter if specified

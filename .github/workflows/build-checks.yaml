@@ -13,7 +13,9 @@ on:
 # enough to supersede in-flight matrix cells on a new run without blocking unrelated
 # parallel callers that share `inputs.instance`.
 
-permissions: {}
+permissions:
+  contents: read
+
 name: Build checks
 jobs:
   check:

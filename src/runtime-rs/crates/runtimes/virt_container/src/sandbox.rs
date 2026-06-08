@@ -287,6 +287,26 @@ impl VirtSandbox {
             resource_configs.push(ResourceConfig::PortDevice(port_dev_config));
         }
 
+        // promptql V2: cold-plug the build-id rootfs block device before
+        // start_vm so the guest enumerates it during the boot PCI scan. On
+        // aarch64 we boot kernel-direct (firmware = "") with no ACPI GED, so a
+        // post-boot CLH PCI hot-plug is never delivered to the guest; cold-plug
+        // is the only way the device appears. amd64 has ACPI in direct boot and
+        // keeps the post-boot hot-plug path. `cfg!` keeps this compiled on all
+        // arches (no dead code) but the body only runs on aarch64.
+        if cfg!(target_arch = "aarch64") {
+            // The build-id rootfs and (if staged) the runner /opt/runner disk.
+            for block_cfg in self
+                .resource_manager
+                .prepare_promptql_coldplug_rootfs(&self.sid, &sandbox_config.annotations)
+                .await
+                .context("prepare promptql coldplug rootfs")?
+            {
+                info!(sl!(), "promptql: cold-plug build-id block device before start_vm");
+                resource_configs.push(ResourceConfig::PromptqlRootfs(block_cfg));
+            }
+        }
+
         Ok(resource_configs)
     }
 
@@ -775,7 +795,6 @@ impl Sandbox for VirtSandbox {
             .await
             .context("set up device before start vm")?;
 
-        // start vm
         self.hypervisor.start_vm(10_000).await.context("start vm")?;
         info!(sl!(), "start vm");
 
@@ -1080,6 +1099,12 @@ impl Sandbox for VirtSandbox {
 
     async fn shutdown(&self) -> Result<()> {
         info!(sl!(), "shutdown");
+
+        // promptql V2: best-effort teardown call to node-agent so it can
+        // stop snap-server + detach /dev/nbdN + drop the registry entry.
+        // Idempotent — no-op for sandboxes that didn't use the lazy-pull
+        // path or for nodes without a node-agent running.
+        resource::rootfs::promptql_teardown_sandbox(&self.sid).await;
 
         self.stop().await.context("stop")?;
 

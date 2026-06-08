@@ -22,6 +22,11 @@ use nix::sys::{stat, stat::SFlag};
 use oci_spec::runtime as oci;
 use tokio::sync::RwLock;
 
+/// Namespaced mount option that overrides the guest mount filesystem type for a
+/// block volume (default ext4). The promptql runner mount sets this to
+/// `squashfs`; it is stripped before the mount reaches the guest.
+const KATA_VOLUME_FS_TYPE_OPT: &str = "io.katacontainers.volume.fs-type=";
+
 #[derive(Clone)]
 pub(crate) struct BlockVolume {
     storage: Option<agent::Storage>,
@@ -62,6 +67,13 @@ impl BlockVolume {
         let block_device_config = BlockConfig {
             major: stat::major(fstat.st_rdev) as i64,
             minor: stat::minor(fstat.st_rdev) as i64,
+            // Key the device on its host path so it dedups (find_device) onto a
+            // device already attached at the same path — e.g. the runner block
+            // device which on aarch64 is cold-plugged into the boot VmConfig
+            // (promptql cold-plug); otherwise this would hot-plug a duplicate.
+            // (Read-only sharing of the runner squashfs across VMs is handled by
+            // the upstream `is_readonly` propagation below.)
+            path_on_host: mnt_src.display().to_string(),
             is_readonly: read_only,
             driver_option: blkdev_info.block_device_driver,
             blkdev_aio: BlockDeviceAio::new(&blkdev_info.block_device_aio),
@@ -77,10 +89,29 @@ impl BlockVolume {
             .await
             .context("do handle device failed.")?;
 
-        let block_volume =
-            handle_block_volume(device_info, m, read_only, sid, DEFAULT_VOLUME_FS_TYPE)
-                .await
-                .context("do handle block volume failed")?;
+        // Per-mount fs type override (e.g. squashfs for a read-only runner
+        // image) via a namespaced option; default ext4 for ordinary block PVs.
+        // Strip the option from the mount so it never reaches the guest mount.
+        let opts = m.options().clone().unwrap_or_default();
+        let fstype = opts
+            .iter()
+            .find_map(|o| o.strip_prefix(KATA_VOLUME_FS_TYPE_OPT).map(str::to_string))
+            .unwrap_or_else(|| DEFAULT_VOLUME_FS_TYPE.to_string());
+        let m_clean = if opts.iter().any(|o| o.starts_with(KATA_VOLUME_FS_TYPE_OPT)) {
+            let mut c = m.clone();
+            c.set_options(Some(
+                opts.into_iter()
+                    .filter(|o| !o.starts_with(KATA_VOLUME_FS_TYPE_OPT))
+                    .collect(),
+            ));
+            c
+        } else {
+            m.clone()
+        };
+
+        let block_volume = handle_block_volume(device_info, &m_clean, read_only, sid, &fstype)
+            .await
+            .context("do handle block volume failed")?;
 
         Ok(Self {
             storage: Some(block_volume.0),

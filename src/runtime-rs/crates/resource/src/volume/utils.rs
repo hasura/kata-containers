@@ -74,14 +74,20 @@ pub fn get_file_name<P: AsRef<Path>>(src: P) -> Result<String> {
 
 pub(crate) async fn generate_shared_path(
     dest: PathBuf,
-    read_only: bool,
     device_id: &str,
     sid: &str,
 ) -> Result<String> {
     let file_name = get_file_name(&dest).context("failed to get file name.")?;
     let mount_name = generate_mount_path(device_id, file_name.as_str());
     let guest_path = do_get_guest_path(&mount_name, device_id, true, false);
-    let host_path = do_get_host_path(&mount_name, sid, device_id, true, read_only);
+    // Always materialise the host-side mountpoint in the *writable* passthrough
+    // tree, even for read-only volumes: the `ro` subtree is a read-only bind
+    // mount of `rw`, so `create_dir_all`/`File::create` under it fails with
+    // EROFS for a read-only block volume (e.g. the promptql runner squashfs).
+    // The guest still sees this mountpoint through the ro bind, and the volume's
+    // read-only-ness is enforced by the device (is_readonly) + guest mount opts,
+    // not by where the host placeholder lives.
+    let host_path = do_get_host_path(&mount_name, sid, device_id, true, false);
 
     if get_mount_path(&Some(dest)).starts_with("/dev") {
         fs::File::create(&host_path).context(format!("failed to create file {:?}", &host_path))?;
@@ -180,7 +186,7 @@ pub async fn handle_block_volume(
     }
 
     // generate host guest shared path
-    let guest_path = generate_shared_path(m.destination().clone(), read_only, &device_id, sid)
+    let guest_path = generate_shared_path(m.destination().clone(), &device_id, sid)
         .await
         .context("generate host-guest shared path failed")?;
     storage.mount_point = guest_path.clone();
@@ -199,11 +205,22 @@ pub async fn handle_block_volume(
         storage.fs_type = fstype.to_owned();
     }
 
+    // The container mount must **bind** the guest shared path (where `storage`
+    // above mounts the device's filesystem) into the container — NOT repeat the
+    // on-disk fs type. The kata-agent honours `Mount.type` literally
+    // (rustjail `mount_from`), so a non-bind type here makes it try to mount the
+    // shared *directory* as that filesystem: erofs/ext4 → ENOTBLK, squashfs →
+    // ENODEV. `MS_BIND` is driven by the "bind" option; a "ro" option is then
+    // remounted read-only. (The /dev-destination case already set fs_type=bind.)
     let mut mount = oci::Mount::default();
     mount.set_destination(m.destination().clone());
-    mount.set_typ(Some(storage.fs_type.clone()));
+    mount.set_typ(Some("bind".to_string()));
     mount.set_source(Some(PathBuf::from(&guest_path)));
-    mount.set_options(m.options().clone());
+    let mut mount_opts = m.options().clone().unwrap_or_default();
+    if !mount_opts.iter().any(|o| o == "bind" || o == "rbind") {
+        mount_opts.push("bind".to_string());
+    }
+    mount.set_options(Some(mount_opts));
 
     Ok((storage, mount, device_id))
 }

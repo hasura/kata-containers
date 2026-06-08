@@ -517,6 +517,11 @@ pub struct NamedHypervisorConfig {
     pub network_devices: Option<Vec<NetConfig>>,
     pub host_devices: Option<Vec<DeviceConfig>>,
 
+    // promptql V2: extra block devices to COLD-plug into the boot VmConfig
+    // (appended after the VM rootfs image disk). Needed on aarch64 where a PCI
+    // hot-plug after boot isn't delivered to the guest without ACPI.
+    pub coldplug_disks: Option<Vec<DiskConfig>>,
+
     // Set to the available guest protection *iff* BOTH of the following
     // conditions are true:
     //
@@ -540,6 +545,12 @@ pub struct VmInfo {
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_actual_size: Option<u64>,
+    // promptql V2: CLH reports a device tree keyed by device id, each node
+    // carrying the assigned PCI bdf. Used to recover the pci_path of a
+    // cold-plugged build-id disk after boot. Kept as a raw Value since the
+    // exact node shape varies across CLH versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_tree: Option<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]

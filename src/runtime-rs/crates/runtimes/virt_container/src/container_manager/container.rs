@@ -164,6 +164,36 @@ impl Container {
         }
         inner.rootfs.push(rootfs);
 
+        // promptql V2: if node-agent staged a runner block device for this
+        // container (returned by prepare during handler_rootfs above), inject a
+        // read-only block-volume mount at /opt/runner. The volume handler below
+        // detects it (type=bind + block-device source), hot-plugs it as a second
+        // virtio-blk device, and threads the `ro` option through to the guest.
+        // Keeps the runner a static binary delivered out-of-band from the base
+        // rootfs and out of the snapshot — see docs/sandbox/architecture.md.
+        if let Some(runner_dev) = self
+            .resource_manager
+            .promptql_runner_device(&config.container_id)
+            .await
+        {
+            let mut mounts = spec.mounts().clone().unwrap_or_default();
+            let mut rm = oci::Mount::default();
+            rm.set_destination(std::path::PathBuf::from("/opt/runner"));
+            // type=bind + block-device source → detected as a block volume; the
+            // fs-type option requests erofs (the runner image format) and is
+            // stripped by the volume handler before it reaches the guest mount.
+            // EROFS not squashfs: the kata guest kernel has CONFIG_EROFS_FS but
+            // no CONFIG_SQUASHFS, so a squashfs mount fails ENODEV in the guest.
+            rm.set_typ(Some("bind".to_string()));
+            rm.set_source(Some(std::path::PathBuf::from(&runner_dev)));
+            rm.set_options(Some(vec![
+                "ro".to_string(),
+                "io.katacontainers.volume.fs-type=erofs".to_string(),
+            ]));
+            mounts.push(rm);
+            spec.set_mounts(Some(mounts));
+        }
+
         // handler volumes
         let volumes = self
             .resource_manager

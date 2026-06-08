@@ -172,9 +172,19 @@ pub struct VirtioBlkPciMatcher {
 
 impl VirtioBlkPciMatcher {
     pub fn new(relpath: &str, root_complex: &str) -> VirtioBlkPciMatcher {
-        let root_bus = create_pci_root_bus_path(root_complex);
-        // [^/]+$ ensures it only match the whole-disk uevent (e.g. block/vdx)
-        let re = format!(r"^{root_bus}{relpath}/virtio[0-9]+/block/[^/]+$");
+        // promptql V2: match the device under ANY platform PCI controller. On
+        // aarch64 cloud-hypervisor, hot-plugged devices land on the PCIe root
+        // (e.g. 4010000000.pcie) while COLD-plugged (boot) devices land on the
+        // legacy controller (e.g. 30000000.pci). create_pci_root_bus_path only
+        // resolves the .pcie root, so anchor on the bus + bdf and wildcard the
+        // controller component so both topologies match. The `platform/<ctrl>/`
+        // segment is optional so this also matches the x86_64/ACPI layout
+        // (`/devices/pci0000:00/...`), keeping the matcher correct on amd64.
+        // Trailing `[^/]+$` keeps upstream's whole-disk anchor (rejects
+        // partition uevents like block/vdx1).
+        let re = format!(
+            r"^/devices/(?:platform/[^/]+/)?pci0000:{root_complex}{relpath}/virtio[0-9]+/block/[^/]+$"
+        );
 
         VirtioBlkPciMatcher {
             rex: Regex::new(&re).expect("BUG: failed to compile VirtioBlkPciMatcher regex"),

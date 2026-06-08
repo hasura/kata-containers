@@ -132,6 +132,15 @@ pub trait Hypervisor: std::fmt::Debug + Send + Sync {
     ) -> Result<()>;
     async fn start_vm(&self, timeout: i32) -> Result<()>;
     async fn stop_vm(&self) -> Result<()>;
+    // promptql V2: PCI path of a cold-plugged block device, resolved from the
+    // hypervisor device tree after boot (the build-id container rootfs on
+    // aarch64). Default None: hypervisors without cold-plug return nothing.
+    async fn get_coldplug_pci_path(
+        &self,
+        _device_id: &str,
+    ) -> Option<crate::device::pci_path::PciPath> {
+        None
+    }
     async fn wait_vm(&self) -> Result<i32>;
     async fn pause_vm(&self) -> Result<()>;
     async fn save_vm(&self) -> Result<()>;
