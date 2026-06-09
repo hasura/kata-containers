@@ -214,8 +214,15 @@ COPY --from=shim /out/containerd-shim-kata-clh-runtime-rs-v2 \
      /opt/kata-artifacts/opt/kata/runtime-rs/bin/containerd-shim-kata-v2
 COPY --from=shim /out/containerd-shim-kata-clh-runtime-rs-v2 \
      /opt/kata-artifacts/opt/kata/runtime-rs/bin/containerd-shim-kata-clh-runtime-rs-v2
+# Ship at the TOP-LEVEL runtime-rs path, exactly like upstream ships every other
+# runtime-rs config (configuration-<shim>.toml). kata-deploy's setup_runtime_directory
+# then relocates it to runtimes/clh-runtime-rs/ + symlinks the top-level, and the
+# custom-runtime config install (install_custom_runtime_configs) reads it from the
+# top-level too. Copying it to the per-shim dir instead leaves the top-level empty,
+# so on arm64 (upstream omits clh there) the custom-runtime config is never created
+# and the shim fails with "load TOML config failed".
 COPY --from=config /out/configuration-clh-runtime-rs.toml \
-     /opt/kata-artifacts/opt/kata/share/defaults/kata-containers/runtime-rs/runtimes/clh-runtime-rs/configuration-clh-runtime-rs.toml
+     /opt/kata-artifacts/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-clh-runtime-rs.toml
 COPY --from=guestimg /out/kata-ubuntu-noble.image \
      /opt/kata-artifacts/opt/kata/share/kata-containers/kata-ubuntu-noble.image
 COPY --from=installer /out/kata-deploy /usr/bin/kata-deploy
