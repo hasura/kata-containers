@@ -531,6 +531,14 @@ enable_pprof = false
 # - When running single containers using a tool like ctr, container sizing information will be available.
 static_sandbox_resource_mgmt = @DEFSTATICRESOURCEMGMT_CLH@
 
+# When static_sandbox_resource_mgmt is enabled and the workload reaches the shim with no
+# memory request (no OCI limit), the runtime uses this many MiB as the default workload
+# memory so a base-0 (default_memory=0) config still boots a sane VM.
+static_sandbox_default_workload_mem = @DEFSTATICSANDBOXWORKLOADMEM@
+
+# vCPUs added per workload under the same condition.
+static_sandbox_default_workload_vcpus = @DEFSTATICSANDBOXWORKLOADVCPUS@
+
 # If specified, sandbox_bind_mounts identifieds host paths to be mounted(ro, rw) into the sandboxes shared path.
 # This is only valid if filesystem sharing is utilized. The provided path(s) will be bindmounted into the shared fs directory.
 # If defaults are utilized, these mounts should be available in the guest at `/run/kata-containers/shared/containers/sandbox-mounts`

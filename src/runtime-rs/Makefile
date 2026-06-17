@@ -156,11 +156,13 @@ FIRMWARETDVFPATH := $(PREFIXDEPS)/share/ovmf/OVMF.inteltdx.fd
 FIRMWARE_SNP_PATH := $(PREFIXDEPS)/share/ovmf/AMDSEV.fd
 
 ##VAR DEFVCPUS=<number> Default number of vCPUs
-DEFVCPUS := 1
+# base-0: guest vCPUs = container cpu limit + DEFSTATICSANDBOXWORKLOADVCPUS
+DEFVCPUS := 0
 ##VAR DEFMAXVCPUS=<number> Default maximum number of vCPUs
 DEFMAXVCPUS := 0
 ##VAR DEFMEMSZ=<number> Default memory size in MiB
-DEFMEMSZ := 2048
+# base-0: guest mem = container mem limit + DEFSTATICSANDBOXWORKLOADMEM
+DEFMEMSZ := 0
 ##VAR DEFMEMSLOTS=<number> Default memory slots
 # Cases to consider :
 # - nvdimm rootfs image
@@ -216,6 +218,10 @@ DEFVFIOMODE := guest-kernel
 DEFBINDMOUNTS := []
 DEFDANCONF := /run/kata-containers/dans
 DEFFORCEGUESTPULL := false
+# Default guest cpu/mem added per workload under static_sandbox_resource_mgmt when the OCI
+# spec carries no limit — lets a base-0 (DEFVCPUS=0/DEFMEMSZ=0) config still boot a sane VM.
+DEFSTATICSANDBOXWORKLOADMEM ?= 512
+DEFSTATICSANDBOXWORKLOADVCPUS ?= 1
 QEMUTDXQUOTEGENERATIONSERVICESOCKETPORT := 0
 
 # Create Container Timeout in seconds
@@ -732,6 +738,8 @@ USER_VARS += DEFSTATICRESOURCEMGMT_CLH
 USER_VARS += DEFSTATICRESOURCEMGMT_CLH_AZURE
 USER_VARS += DEFSTATICRESOURCEMGMT_QEMU
 USER_VARS += DEFSTATICRESOURCEMGMT_COCO
+USER_VARS += DEFSTATICSANDBOXWORKLOADMEM
+USER_VARS += DEFSTATICSANDBOXWORKLOADVCPUS
 USER_VARS += DEFDISABLEIMAGENVDIMM
 USER_VARS += DEFBINDMOUNTS
 USER_VARS += DEFVFIOMODE

@@ -159,6 +159,17 @@ impl InitialSizeManager {
             .get_mut(hypervisor_name)
             .context("failed to get hypervisor config")?;
 
+        // No OCI cpu/mem limit under static resource mgmt: fall back to the implicit-workload
+        // defaults so a base-0 (default_memory=0) config still boots a sane VM.
+        if config.runtime.static_sandbox_resource_mgmt {
+            if self.resource.mem_mb == 0 {
+                self.resource.mem_mb = config.runtime.static_sandbox_default_workload_mem;
+            }
+            if self.resource.vcpu == 0.0 {
+                self.resource.vcpu = config.runtime.static_sandbox_default_workload_vcpus;
+            }
+        }
+
         if self.resource.vcpu > 0.0 {
             info!(sl!(), "resource with vcpu {}", self.resource.vcpu);
             if config.runtime.static_sandbox_resource_mgmt {
@@ -550,5 +561,28 @@ mod tests {
         const VCPU_TOLERANCE: f32 = 0.0001;
         assert!((mgr.resource.vcpu - 1.2).abs() < VCPU_TOLERANCE);
         assert_eq!(mgr.resource.mem_mb, 256);
+    }
+
+    #[test]
+    fn test_setup_config_static_uses_default_workload_resources_when_unset() {
+        // base-0 hypervisor config + static mgmt + no workload request (vcpu=0/mem=0):
+        // the implicit-workload defaults must size the guest.
+        let mut config = make_config(0.0, 0, 0, 0, true);
+        config.runtime.static_sandbox_default_workload_mem = 512;
+        config.runtime.static_sandbox_default_workload_vcpus = 1.5;
+        let mut mgr = InitialSizeManager {
+            resource: InitialSize {
+                vcpu: 0.0,
+                mem_mb: 0,
+                orig_toml_default_mem: 0,
+            },
+        };
+
+        mgr.setup_config(&mut config).unwrap();
+        let hv = config.hypervisor.get("qemu").unwrap();
+        assert_eq!(hv.cpu_info.default_vcpus, 1.5);
+        assert_eq!(hv.cpu_info.default_maxvcpus, 2);
+        assert_eq!(hv.memory_info.default_memory, 512);
+        assert_eq!(hv.memory_info.default_maxmemory, 512);
     }
 }

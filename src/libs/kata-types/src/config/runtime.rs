@@ -138,6 +138,17 @@ pub struct Runtime {
     #[serde(default)]
     pub static_sandbox_resource_mgmt: bool,
 
+    /// Memory (in MiB) to allocate for workloads within the sandbox when no workload memory
+    /// request is passed to the shim and static_sandbox_resource_mgmt is enabled. Ensures
+    /// workloads get a sane default amount of memory.
+    #[serde(default)]
+    pub static_sandbox_default_workload_mem: u32,
+
+    /// Default number of vcpus for workloads within the sandbox when no workload vcpu request
+    /// is passed to the shim and static_sandbox_resource_mgmt is enabled.
+    #[serde(default)]
+    pub static_sandbox_default_workload_vcpus: f32,
+
     /// Determines whether container seccomp profiles are passed to the virtual machine and
     /// applied by the kata agent. If set to true, seccomp is not applied within the guest.
     #[serde(default)]
