@@ -25,6 +25,13 @@
 # ships only by living inside the guest rootfs, so arm64 must repack the image.
 # On amd64 the patch is inert (hot-plug works), so amd64 passes the upstream
 # guest image through untouched.
+#
+# kata-deploy 3.32.0 layout: components ship as per-runtime
+# `kata-static-<name>.tar.zst` tarballs under /opt/kata-artifacts/tarballs/
+# (a `shim-components.json` manifest maps each runtime class -> its tarballs; the
+# installer extracts only the enabled set on the node). Our `clh-runtime-rs`
+# class pulls `shim-v2-rust` + `rootfs-image`, so we inject our deltas INTO those
+# tarballs (extract -> overlay -> repack) rather than dropping loose files.
 
 # Mirrored into our AR (from quay.io/kata-containers/kata-deploy:3.32.0) so the
 # build doesn't depend on quay.io (which has 502'd) and the pull uses our WI auth.
@@ -135,44 +142,6 @@ RUN set -eux; mkdir -p /out; \
       cp /tmp/agent-target/aarch64-unknown-linux-musl/release/kata-agent /out/kata-agent; \
     fi
 
-# ===== stage: guest image ====================================================
-# Take the upstream guest rootfs out of `base`; on arm64 replace /usr/bin/
-# kata-agent IN-PLACE using debugfs (writes into the ext4 WITHOUT mounting —
-# buildkit can't loop-mount). On amd64 pass it through unchanged.
-#
-# kata-ubuntu-noble.image is a PARTITIONED disk image (DOS table), so the ext4
-# lives inside a partition — debugfs/e2fsck must run on the partition, not the
-# whole file. With no loop devices we dd the rootfs partition out at its offset,
-# patch it, and splice it back (conv=notrunc keeps the table). rm-then-write of
-# the agent is space-neutral, so no grow/resize is needed.
-FROM debian:bookworm-slim AS guestimg
-ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs fdisk && rm -rf /var/lib/apt/lists/*
-COPY --from=base /opt/kata-artifacts/opt/kata/share/kata-containers/kata-ubuntu-noble.image /work/img
-COPY --from=agent /out/ /agent/
-# `sfdisk | awk` etc. would SIGPIPE-fail under pipefail; set -eux suffices
-# hadolint ignore=DL4006
-RUN set -eux; \
-    if [ "$TARGETARCH" = "arm64" ] && [ -f /agent/kata-agent ]; then \
-      # locate the rootfs partition (largest one) start+size, in 512B sectors
-      SEL="$(sfdisk -d /work/img | awk -F'[ ,=]+' '\
-        /start/ { s=""; z=""; \
-          for(i=1;i<=NF;i++){ if($i=="start")s=$(i+1); if($i=="size")z=$(i+1) } \
-          if(s!="" && z+0>max+0){ max=z+0; S=s; Z=z } } \
-        END{ if(S=="")exit 1; print S, Z }')"; \
-      START="${SEL% *}"; SECTORS="${SEL#* }"; \
-      dd if=/work/img of=/work/p.img bs=512 skip="$START" count="$SECTORS"; \
-      e2fsck -fy /work/p.img || true; \
-      printf '%s\n' \
-        'rm /usr/bin/kata-agent' \
-        'write /agent/kata-agent /usr/bin/kata-agent' \
-        'sif /usr/bin/kata-agent mode 0100755' \
-        | debugfs -w -f /dev/stdin /work/p.img; \
-      e2fsck -fy /work/p.img || true; \
-      dd if=/work/p.img of=/work/img bs=512 seek="$START" count="$SECTORS" conv=notrunc; \
-    fi; \
-    mkdir -p /out; cp /work/img /out/kata-ubuntu-noble.image
-
 # ===== stage: kata-deploy installer binary (BOTH arches) =====================
 # The installer (image ENTRYPOINT, /usr/bin/kata-deploy) writes the node's
 # containerd runtime config, including a HARDCODED pod_annotations passlist
@@ -201,28 +170,91 @@ RUN set -eux; \
       --release --target "$T" --target-dir /tmp/kd-target; \
     mkdir -p /out; cp "/tmp/kd-target/$T/release/kata-deploy" /out/kata-deploy
 
-# ===== final: overlay our deltas onto the upstream package ===================
+# ===== stage: repack — inject our deltas into the 3.32.0 component tarballs ===
+# Pull the three tarballs the clh-runtime-rs install extracts, overlay our built
+# artifacts inside them, and repack. (Pre-3.32 we dropped loose files; 3.32 ships
+# everything as kata-static-*.tar.zst under /opt/kata-artifacts/tarballs/.)
+#
+# arm64 guest-agent injection: kata-ubuntu-noble.image is a PARTITIONED disk image
+# (DOS table) — the ext4 lives in a partition, so debugfs/e2fsck run on the
+# partition: dd it out at its offset, patch in-place (buildkit can't loop-mount),
+# splice back (conv=notrunc keeps the table). rm-then-write is space-neutral.
+FROM debian:bookworm-slim AS repack
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs fdisk zstd && rm -rf /var/lib/apt/lists/*
+WORKDIR /repack
+COPY --from=base /opt/kata-artifacts/tarballs/kata-static-shim-v2-rust.tar.zst .
+COPY --from=base /opt/kata-artifacts/tarballs/kata-static-rootfs-image.tar.zst .
+COPY --from=base /opt/kata-artifacts/tarballs/kata-deploy-static-kata-deploy-binary.tar.zst .
+COPY --from=shim /out/containerd-shim-kata-clh-runtime-rs-v2 /art/shim
+COPY --from=config /out/configuration-clh-runtime-rs.toml /art/configuration-clh-runtime-rs.toml
+COPY --from=agent /out/ /art/agent/
+COPY --from=installer /out/kata-deploy /art/kata-deploy
+# `sfdisk | awk` would SIGPIPE-fail under pipefail; set -eux suffices
+# hadolint ignore=DL4006
+RUN set -eux; mkdir -p /out/tarballs /work; \
+    # shim-v2-rust: patched shim at the GENERIC runtime_path name (what kata-deploy
+    # points runtime_path at; see the install note below) + the per-runtime name
+    # (PATH lookup), plus the clh-runtime-rs config the release omits.
+    mkdir -p x_shim; tar --zstd -xf kata-static-shim-v2-rust.tar.zst -C x_shim; \
+    install -m0755 /art/shim x_shim/opt/kata/runtime-rs/bin/containerd-shim-kata-v2; \
+    install -m0755 /art/shim x_shim/opt/kata/runtime-rs/bin/containerd-shim-kata-clh-runtime-rs-v2; \
+    install -m0644 /art/configuration-clh-runtime-rs.toml \
+      x_shim/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-clh-runtime-rs.toml; \
+    tar --zstd --owner=0 --group=0 --numeric-owner -cf /out/tarballs/kata-static-shim-v2-rust.tar.zst -C x_shim .; \
+    # kata-deploy binary tarball: patched installer (io.promptql.* in the containerd
+    # pod_annotations passlist). The loose /usr/bin/kata-deploy entrypoint is
+    # overlaid too in the final stage (3.32 extracts the loose copy from this tarball).
+    mkdir -p x_kd; tar --zstd -xf kata-deploy-static-kata-deploy-binary.tar.zst -C x_kd; \
+    install -m0755 /art/kata-deploy x_kd/usr/bin/kata-deploy; \
+    tar --zstd --owner=0 --group=0 --numeric-owner -cf /out/tarballs/kata-deploy-static-kata-deploy-binary.tar.zst -C x_kd .; \
+    # rootfs-image: arm64 injects the patched agent into the guest image's ext4
+    # partition via debugfs; other arches pass the tarball through byte-for-byte
+    # (the agent patch is inert on amd64 where hot-plug works).
+    if [ "$TARGETARCH" = "arm64" ] && [ -f /art/agent/kata-agent ]; then \
+      mkdir -p x_img; tar --zstd -xf kata-static-rootfs-image.tar.zst -C x_img; \
+      IMG=x_img/opt/kata/share/kata-containers/kata-ubuntu-noble.image; \
+      SEL="$(sfdisk -d "$IMG" | awk -F'[ ,=]+' '\
+        /start/ { s=""; z=""; \
+          for(i=1;i<=NF;i++){ if($i=="start")s=$(i+1); if($i=="size")z=$(i+1) } \
+          if(s!="" && z+0>max+0){ max=z+0; S=s; Z=z } } \
+        END{ if(S=="")exit 1; print S, Z }')"; \
+      START="${SEL% *}"; SECTORS="${SEL#* }"; \
+      dd if="$IMG" of=/work/p.img bs=512 skip="$START" count="$SECTORS"; \
+      e2fsck -fy /work/p.img || true; \
+      printf '%s\n' \
+        'rm /usr/bin/kata-agent' \
+        'write /art/agent/kata-agent /usr/bin/kata-agent' \
+        'sif /usr/bin/kata-agent mode 0100755' \
+        | debugfs -w -f /dev/stdin /work/p.img; \
+      e2fsck -fy /work/p.img || true; \
+      dd if=/work/p.img of="$IMG" bs=512 seek="$START" count="$SECTORS" conv=notrunc; \
+      tar --zstd --sparse --owner=0 --group=0 --numeric-owner -cf /out/tarballs/kata-static-rootfs-image.tar.zst -C x_img .; \
+    else \
+      cp kata-static-rootfs-image.tar.zst /out/tarballs/kata-static-rootfs-image.tar.zst; \
+    fi
+
+# ===== final: overlay our repacked tarballs onto the upstream package ========
 FROM base
+# kata-deploy 3.32.0 extracts per-class component tarballs on the node, so we replace
+# the three the clh-runtime-rs class consumes with our patched versions.
+#
 # The kata-deploy installer sets runtime_path for every rust shim to
 # runtime-rs/bin/containerd-shim-kata-v2 (utils::get_kata_containers_runtime_path
-# returns the generic name unconditionally). So our patched shim MUST land at
-# that path, or containerd execs the stock upstream shim — which boots a VM fine
-# but has none of the io.promptql.* / node-agent integration, so the rootfs
-# override + runner device never happen. Install to the generic name (what
-# runtime_path points at) AND keep the per-runtime name for PATH resolution.
-COPY --from=shim /out/containerd-shim-kata-clh-runtime-rs-v2 \
-     /opt/kata-artifacts/opt/kata/runtime-rs/bin/containerd-shim-kata-v2
-COPY --from=shim /out/containerd-shim-kata-clh-runtime-rs-v2 \
-     /opt/kata-artifacts/opt/kata/runtime-rs/bin/containerd-shim-kata-clh-runtime-rs-v2
-# Ship at the TOP-LEVEL runtime-rs path, exactly like upstream ships every other
-# runtime-rs config (configuration-<shim>.toml). kata-deploy's setup_runtime_directory
-# then relocates it to runtimes/clh-runtime-rs/ + symlinks the top-level, and the
-# custom-runtime config install (install_custom_runtime_configs) reads it from the
-# top-level too. Copying it to the per-shim dir instead leaves the top-level empty,
-# so on arm64 (upstream omits clh there) the custom-runtime config is never created
-# and the shim fails with "load TOML config failed".
-COPY --from=config /out/configuration-clh-runtime-rs.toml \
-     /opt/kata-artifacts/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-clh-runtime-rs.toml
-COPY --from=guestimg /out/kata-ubuntu-noble.image \
-     /opt/kata-artifacts/opt/kata/share/kata-containers/kata-ubuntu-noble.image
+# returns the generic name unconditionally). So our patched shim MUST land at that
+# path inside the shim-v2-rust tarball, or containerd execs the stock upstream shim
+# — which boots a VM fine but has none of the io.promptql.* / node-agent
+# integration, so the rootfs override + runner device never happen. The repack
+# installs to the generic name AND keeps the per-runtime name for PATH resolution,
+# and adds the clh-runtime-rs config at the top-level runtime-rs path (where
+# kata-deploy's setup_runtime_directory / install_custom_runtime_configs reads it).
+COPY --from=repack /out/tarballs/kata-static-shim-v2-rust.tar.zst \
+     /opt/kata-artifacts/tarballs/kata-static-shim-v2-rust.tar.zst
+COPY --from=repack /out/tarballs/kata-static-rootfs-image.tar.zst \
+     /opt/kata-artifacts/tarballs/kata-static-rootfs-image.tar.zst
+COPY --from=repack /out/tarballs/kata-deploy-static-kata-deploy-binary.tar.zst \
+     /opt/kata-artifacts/tarballs/kata-deploy-static-kata-deploy-binary.tar.zst
+# The image ENTRYPOINT is the loose /usr/bin/kata-deploy (3.32 extracts it from the
+# binary tarball at image-build time); overlay it too so the pod_annotations patch
+# is active however the installer runs.
 COPY --from=installer /out/kata-deploy /usr/bin/kata-deploy
