@@ -26,7 +26,7 @@ VERSION="v${Y}.${M}.${D}-build.${ORDER}.g${SHA}"
 
 REGISTRY="${REGISTRY:-us-docker.pkg.dev}"
 REPO="${REPO:-hasura-ddn/promptql/kata-deploy}"
-KATA_DEPLOY_BASE="${KATA_DEPLOY_BASE:-us-docker.pkg.dev/hasura-ddn/promptql/kata-deploy-base:3.31.0}"
+KATA_DEPLOY_BASE="${KATA_DEPLOY_BASE:-us-docker.pkg.dev/hasura-ddn/promptql/kata-deploy-base:3.32.0}"
 IMAGE="${REGISTRY}/${REPO}:${VERSION}-${ARCH}"   # per-arch tag; stitched later
 
 echo "--- :package: ${ARCH} version=${VERSION} image=${IMAGE}"
