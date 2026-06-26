@@ -68,8 +68,8 @@
       "x86_64": ["shim-v2-go", "cloud-hypervisor", "virtiofsd", "kernel", "kernel-debug", "rootfs-image-mariner"]
     },
     "clh-runtime-rs": {
-      "x86_64":  ["shim-v2-rust", "cloud-hypervisor", "virtiofsd", "nydus", "kernel", "kernel-debug", "rootfs-image", "rootfs-initrd"],
-      "aarch64": ["shim-v2-rust", "cloud-hypervisor", "virtiofsd", "nydus", "kernel", "kernel-debug", "rootfs-image", "rootfs-initrd"]
+      "x86_64":  ["shim-v2-rust", "cloud-hypervisor", "virtiofsd", "kernel", "rootfs-image"],
+      "aarch64": ["shim-v2-rust", "cloud-hypervisor", "virtiofsd", "kernel", "rootfs-image"]
     },
     "clh-azure-runtime-rs": {
       "x86_64": ["shim-v2-rust", "cloud-hypervisor", "virtiofsd", "kernel", "kernel-debug", "rootfs-image-mariner"]
