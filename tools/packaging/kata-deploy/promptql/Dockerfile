@@ -236,55 +236,34 @@ RUN set -eux; mkdir -p /out/tarballs /work; \
       cp kata-static-rootfs-image.tar.zst /out/tarballs/kata-static-rootfs-image.tar.zst; \
     fi
 
-# ===== final: build a SLIM image from scratch — distroless + ONLY clh-runtime-rs =
-# We do NOT `FROM base`. The upstream kata-deploy image ships EVERY runtime class's
-# component tarballs in one ~700MB (amd64: ~1.6GB) layer — qemu/snp/tdx, firecracker,
-# dragonball, the NVIDIA-GPU rootfs (354MB alone), confidential rootfs/kernels, OVMF,
-# the Go shim, etc. We only ever enable the `clh-runtime-rs` class, so inheriting that
-# layer is pure dead weight. A `RUN rm` over `FROM base` would NOT shrink the pull
-# (Docker layers are additive — the bytes still ship in the inherited layer), so we
-# rebuild on the same distroless base upstream uses and COPY in only what the
-# clh-runtime-rs install path reads. Keep-list MUST match shim-components.json's
-# (trimmed) clh-runtime-rs entry. Omitted on purpose: node-feature-rules (NFD
-# disabled) and nydus-snapshotter (chart snapshotter.setup=[]).
-#
-# distroless does not publish pinned tags (see upstream Dockerfile); :latest is intended.
+# ===== final: SLIM image — distroless + ONLY the clh-runtime-rs component set =====
+# Not `FROM base`: that inherits every runtime class's tarballs (~1.6GB amd64) in one
+# layer, and a later `rm` can't shrink it (layers are additive). Rebuild fresh and copy
+# only what the clh-runtime-rs install reads. Keep-list MUST match shim-components.json.
 # hadolint ignore=DL3007
 FROM gcr.io/distroless/static-debian13:latest
 ARG DESTINATION=/opt/kata-artifacts
 
-# Installer scaffolding the entrypoint needs at runtime: nsenter (musl) + its loader,
-# and the component manifest. The kata-deploy binary itself is fully-static musl.
+# nsenter (musl) + loader; the kata-deploy binary itself is static musl.
 COPY --from=base /usr/bin/nsenter /usr/bin/nsenter
 COPY --from=base /lib/ /lib/
 COPY --from=base /lib64/ /lib64/
-# From the build context (our fork), NOT base — base carries the upstream UNTRIMMED
-# manifest, which would make the installer extract nydus/kernel-debug/rootfs-initrd
-# tarballs we deliberately dropped, and fail. This is the trimmed clh-runtime-rs entry.
+# Trimmed manifest from our fork, NOT base's untrimmed copy (else the installer looks
+# for the dropped nydus/kernel-debug/rootfs-initrd tarballs and fails).
 COPY tools/packaging/kata-deploy/shim-components.json ${DESTINATION}/shim-components.json
 
-# Components clh-runtime-rs extracts that we DON'T patch — passthrough from base.
+# clh-runtime-rs components we don't patch — passthrough from base.
 COPY --from=base ${DESTINATION}/tarballs/kata-static-cloud-hypervisor.tar.zst ${DESTINATION}/tarballs/
 COPY --from=base ${DESTINATION}/tarballs/kata-static-virtiofsd.tar.zst        ${DESTINATION}/tarballs/
 COPY --from=base ${DESTINATION}/tarballs/kata-static-kernel.tar.zst           ${DESTINATION}/tarballs/
 
-# The three we patched in the repack stage.
-#
-# The kata-deploy installer sets runtime_path for every rust shim to
-# runtime-rs/bin/containerd-shim-kata-v2 (utils::get_kata_containers_runtime_path
-# returns the generic name unconditionally). So our patched shim MUST land at that
-# path inside the shim-v2-rust tarball, or containerd execs the stock upstream shim
-# — which boots a VM fine but has none of the io.promptql.* / node-agent
-# integration, so the rootfs override + runner device never happen. The repack
-# installs to the generic name AND keeps the per-runtime name for PATH resolution,
-# and adds the clh-runtime-rs config at the top-level runtime-rs path (where
-# kata-deploy's setup_runtime_directory / install_custom_runtime_configs reads it).
+# Our patched components. The shim tarball must carry the patched shim at the generic
+# runtime_path (runtime-rs/bin/containerd-shim-kata-v2) or containerd execs the stock
+# shim and the io.promptql.* / node-agent integration is lost; the repack does that.
 COPY --from=repack /out/tarballs/kata-static-shim-v2-rust.tar.zst              ${DESTINATION}/tarballs/
 COPY --from=repack /out/tarballs/kata-static-rootfs-image.tar.zst             ${DESTINATION}/tarballs/
 COPY --from=repack /out/tarballs/kata-deploy-static-kata-deploy-binary.tar.zst ${DESTINATION}/tarballs/
 
-# Our patched installer (io.promptql.* in the containerd pod_annotations passlist) as
-# the loose entrypoint — 3.32 also extracts it from the binary tarball above.
 COPY --from=installer /out/kata-deploy /usr/bin/kata-deploy
 
 ENTRYPOINT ["/usr/bin/kata-deploy"]
